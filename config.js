@@ -240,7 +240,7 @@ const YT = {
   },
   embed(id, autoplay = true) {
     const origen = location.protocol.startsWith("http") ? `&origin=${encodeURIComponent(location.origin)}` : "";
-    return `https://www.youtube.com/embed/${id}?autoplay=${autoplay ? 1 : 0}&rel=0&modestbranding=1&playsinline=1${origen}`;
+    return `https://www.youtube-nocookie.com/embed/${id}?autoplay=${autoplay ? 1 : 0}&rel=0&modestbranding=1&iv_load_policy=3&cc_load_policy=0&playsinline=1&color=white${origen}`;
   },
   miniatura(id, calidad = "mqdefault") {
     return `https://i.ytimg.com/vi/${id}/${calidad}.jpg`;

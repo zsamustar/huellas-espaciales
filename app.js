@@ -584,38 +584,55 @@ class Juego {
   _iniciar3D() {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xdcf0f5);
-    this.nieblaParque = new THREE.FogExp2(0xdce9df, 0.0115);
+    this.nieblaParque = new THREE.FogExp2(0xdce8dc, 0.0105);
 
     this.camera = new THREE.PerspectiveCamera(66, innerWidth / innerHeight, 0.05, 260);
     this.scene.add(this.camera);
 
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.dom.canvas, antialias: true, powerPreference: "high-performance" });
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.dom.canvas,
+      antialias: false,
+      powerPreference: "high-performance"
+    });
     this.renderer.setSize(innerWidth, innerHeight);
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.outputEncoding = THREE.sRGBEncoding;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    this.frameIdx = 0;
 
-    // Iluminación realista de mañana dorada con sombras suaves
-    this.hemi = new THREE.HemisphereLight(0xfffaf0, 0x4f7559, 0.95);
+    // Iluminación Global con contraste cinematográfico profundo + Sombras suaves 2K cacheadas
+    this.hemi = new THREE.HemisphereLight(0xfff6e5, 0x2d4a34, 0.58);
     this.scene.add(this.hemi);
 
-    this.sol = new THREE.DirectionalLight(0xfff0cc, 1.75);
-    this.sol.position.set(26, 38, -10);
+    const shadowRes = 2048;
+
+    this.sol = new THREE.DirectionalLight(0xffe6b3, 1.65);
+    this.sol.position.set(28, 36, -6);
+    this.sol.target.position.set(0, 0, -26);
+    this.scene.add(this.sol.target);
     this.sol.castShadow = true;
-    this.sol.shadow.mapSize.width = 2048;
-    this.sol.shadow.mapSize.height = 2048;
+    this.sol.shadow.mapSize.width = shadowRes;
+    this.sol.shadow.mapSize.height = shadowRes;
     this.sol.shadow.camera.near = 4;
-    this.sol.shadow.camera.far = 120;
-    const sc = 48;
+    this.sol.shadow.camera.far = 125;
+    const sc = 38;
     this.sol.shadow.camera.left = -sc;
     this.sol.shadow.camera.right = sc;
     this.sol.shadow.camera.top = sc;
     this.sol.shadow.camera.bottom = -sc;
-    this.sol.shadow.bias = -0.0005;
+    this.sol.shadow.bias = -0.00035;
+    this.sol.shadow.radius = 2.4;
     this.scene.add(this.sol);
+
+    // Luz secundaria de rebote celeste (simula rebote indirecto de ray-tracing en zonas en sombra)
+    this.luzRebote = new THREE.DirectionalLight(0xcbe2ff, 0.44);
+    this.luzRebote.position.set(-24, 19, -46);
+    this.scene.add(this.luzRebote);
 
     // Panoramas 360 fotorrealistas + Iluminación Basada en Imagen (IBL)
     const texLoader = new THREE.TextureLoader();
@@ -626,7 +643,10 @@ class Juego {
     this.texturaHabitacion = texLoader.load("assets/habitacion_360.jpg");
     this.texturaHabitacion.mapping = THREE.EquirectangularReflectionMapping;
     this.texturaHabitacion.encoding = THREE.sRGBEncoding;
-    this.texturaHabitacion.anisotropy = Math.min(8, maxAniso);
+    this.texturaHabitacion.generateMipmaps = true;
+    this.texturaHabitacion.minFilter = THREE.LinearMipmapLinearFilter;
+    this.texturaHabitacion.magFilter = THREE.LinearFilter;
+    this.texturaHabitacion.anisotropy = Math.min(16, maxAniso);
 
     this.texturaParque = texLoader.load("assets/parque_360.jpg", (tex) => {
       try {
@@ -637,71 +657,107 @@ class Juego {
     });
     this.texturaParque.mapping = THREE.EquirectangularReflectionMapping;
     this.texturaParque.encoding = THREE.sRGBEncoding;
-    this.texturaParque.anisotropy = Math.min(8, maxAniso);
+    this.texturaParque.generateMipmaps = true;
+    this.texturaParque.minFilter = THREE.LinearMipmapLinearFilter;
+    this.texturaParque.magFilter = THREE.LinearFilter;
+    this.texturaParque.anisotropy = Math.min(16, maxAniso);
 
-    // Cargar texturas fotográficas PBR reales para objetos 3D del parque
-    const cargarPBR = (url, repX = 1, repY = 1) => {
+    // Cargar texturas fotográficas PBR reales 2K con micro-relieve y filtrado anisotrópico 16x
+    const cargarPBR = (url, repX = 1, repY = 1, esColor = true) => {
       const t = texLoader.load(url);
       t.wrapS = THREE.RepeatWrapping;
       t.wrapT = THREE.RepeatWrapping;
       t.repeat.set(repX, repY);
-      t.encoding = THREE.sRGBEncoding;
-      t.anisotropy = Math.min(8, maxAniso);
+      t.generateMipmaps = true;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.magFilter = THREE.LinearFilter;
+      if (esColor) t.encoding = THREE.sRGBEncoding;
+      t.anisotropy = Math.min(16, maxAniso);
       return t;
     };
 
     this.texBrillo = this._crearTexturaBrillo();
+    this.texSombraAO = this._crearTexturaSombraContacto();
     this.texCarta = this._crearTexturaCarta();
     this.texFollaje = this._crearTexturaFollaje();
     this.texMascaraSuelo = this._crearMascaraRadial();
 
+    const mapCesped = cargarPBR("assets/tex_cesped.jpg", 26, 26, true);
+    const bumpCesped = cargarPBR("assets/tex_cesped.jpg", 26, 26, false);
+    const mapGrava = cargarPBR("assets/tex_grava.jpg", 2.2, 14, true);
+    const bumpGrava = cargarPBR("assets/tex_grava.jpg", 2.2, 14, false);
+    const mapMadera = cargarPBR("assets/tex_madera.jpg", 1.5, 1.5, true);
+    const bumpMadera = cargarPBR("assets/tex_madera.jpg", 1.5, 1.5, false);
+    const mapCorteza = cargarPBR("assets/tex_corteza.jpg", 2, 4, true);
+    const bumpCorteza = cargarPBR("assets/tex_corteza.jpg", 2, 4, false);
+    const mapPiedra = cargarPBR("assets/tex_grava.jpg", 1.5, 1.5, true);
+    const bumpPiedra = cargarPBR("assets/tex_grava.jpg", 1.5, 1.5, false);
+
     this.mats = {
       cesped: new THREE.MeshStandardMaterial({
-        map: cargarPBR("assets/tex_cesped.jpg", 26, 26),
-        color: 0xc6d4b8,
-        roughness: 0.94,
-        metalness: 0.01
+        map: mapCesped,
+        bumpMap: bumpCesped,
+        bumpScale: 0.032,
+        color: 0xc8d6ba,
+        roughness: 0.9,
+        metalness: 0.02,
+        envMapIntensity: 1.15
       }),
       grava: new THREE.MeshStandardMaterial({
-        map: cargarPBR("assets/tex_grava.jpg", 2.2, 14),
-        color: 0xc2b59e,
-        roughness: 0.96,
-        metalness: 0.01
+        map: mapGrava,
+        bumpMap: bumpGrava,
+        bumpScale: 0.048,
+        color: 0xc5b8a1,
+        roughness: 0.88,
+        metalness: 0.03,
+        envMapIntensity: 1.2
       }),
       madera: new THREE.MeshStandardMaterial({
-        map: cargarPBR("assets/tex_madera.jpg", 1.5, 1.5),
-        color: 0xd8c6b2,
-        roughness: 0.65,
-        metalness: 0.04
+        map: mapMadera,
+        bumpMap: bumpMadera,
+        bumpScale: 0.028,
+        roughnessMap: bumpMadera,
+        color: 0xdccab5,
+        roughness: 0.54,
+        metalness: 0.06,
+        envMapIntensity: 1.45
       }),
       corteza: new THREE.MeshStandardMaterial({
-        map: cargarPBR("assets/tex_corteza.jpg", 2, 4),
-        color: 0xc9bfb4,
-        roughness: 0.94,
-        metalness: 0.02
+        map: mapCorteza,
+        bumpMap: bumpCorteza,
+        bumpScale: 0.085,
+        color: 0xcabfb3,
+        roughness: 0.92,
+        metalness: 0.02,
+        envMapIntensity: 1.1
       }),
       hierro: new THREE.MeshStandardMaterial({
-        color: 0x1d2421, roughness: 0.38, metalness: 0.78
+        color: 0x1c2320, roughness: 0.28, metalness: 0.86, envMapIntensity: 1.65
       }),
       piedra: new THREE.MeshStandardMaterial({
-        map: cargarPBR("assets/tex_grava.jpg", 1.5, 1.5),
-        color: 0x626960,
-        roughness: 0.92,
-        metalness: 0.03
+        map: mapPiedra,
+        bumpMap: bumpPiedra,
+        bumpScale: 0.055,
+        color: 0x676e64,
+        roughness: 0.84,
+        metalness: 0.05,
+        envMapIntensity: 1.25
       }),
       papel: new THREE.MeshStandardMaterial({
-        map: this.texCarta, roughness: 0.78, metalness: 0.02, side: THREE.DoubleSide
+        map: this.texCarta, roughness: 0.72, metalness: 0.02, side: THREE.DoubleSide, envMapIntensity: 1.2
       }),
       follaje: new THREE.MeshStandardMaterial({
         map: this.texFollaje,
         alphaTest: 0.32,
-        roughness: 0.75,
-        metalness: 0.02,
+        roughness: 0.68,
+        metalness: 0.03,
+        envMapIntensity: 1.35,
         side: THREE.DoubleSide
       })
     };
 
-    const geo360 = new THREE.SphereGeometry(210, 64, 48);
+    // 1. Esfera 360° 4K del parque (parque_360.jpg 4096x2048)
+    const geo360 = new THREE.SphereGeometry(210, 56, 40);
     this.mat360 = new THREE.MeshBasicMaterial({
       map: this.texturaParque,
       side: THREE.BackSide,
@@ -709,16 +765,273 @@ class Juego {
       fog: false
     });
     this.esfera360 = new THREE.Mesh(geo360, this.mat360);
-    this.esfera360.renderOrder = -1;
+    this.esfera360.renderOrder = -2;
     this.esfera360.rotation.y = Math.PI * 0.5;
     this.scene.add(this.esfera360);
-    this.scene.background = this.texturaParque;
+
+    // 2. Fondo fotográfico nativo HD para el Cuarto 2050 (Acto I, pantalla completa sin franjas ni recortes)
+    this.texHabitacionHD = texLoader.load("assets/habitacion_hd.jpg");
+    this.texHabitacionHD.encoding = THREE.sRGBEncoding;
+    this.texHabitacionHD.wrapS = THREE.RepeatWrapping;
+    this.texHabitacionHD.repeat.set(-1, 1);
+    this.texHabitacionHD.offset.set(1, 0);
+    this.texHabitacionHD.generateMipmaps = true;
+    this.texHabitacionHD.minFilter = THREE.LinearMipmapLinearFilter;
+    this.texHabitacionHD.magFilter = THREE.LinearFilter;
+    this.texHabitacionHD.anisotropy = Math.min(16, maxAniso);
+
+    const arcHab = 2.38;
+    const geoHab = new THREE.CylinderGeometry(18, 18, 25.0, 48, 1, true, Math.PI - arcHab / 2, arcHab);
+    this.fondoHabitacion = new THREE.Mesh(
+      geoHab,
+      new THREE.MeshBasicMaterial({ map: this.texHabitacionHD, side: THREE.BackSide, depthWrite: false, fog: false })
+    );
+    this.fondoHabitacion.position.set(0, 1.55, 0);
+    this.fondoHabitacion.visible = false;
+    this.fondoHabitacion.renderOrder = -1;
+    this.scene.add(this.fondoHabitacion);
+
+    this.scene.background = null;
+
+    // Inicializar reflejo planar del estanque y pipeline de Trazado de Rayos Artificial (Post-FX)
+    this._iniciarReflejoAgua();
+    this._iniciarPostProceso();
 
     addEventListener("resize", () => {
       this.camera.aspect = innerWidth / innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(innerWidth, innerHeight);
+      if (this.rtEscena) {
+        const pr = this.renderer.getPixelRatio();
+        this.rtEscena.setSize(Math.floor(innerWidth * pr), Math.floor(innerHeight * pr));
+        this.postUniforms.uResolution.value.set(innerWidth * pr, innerHeight * pr);
+      }
     });
+  }
+
+  _crearTexturaSombraContacto() {
+    const c = document.createElement("canvas");
+    c.width = 128; c.height = 128;
+    const ctx = c.getContext("2d");
+    const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+    g.addColorStop(0.0, "rgba(12, 22, 16, 0.62)");
+    g.addColorStop(0.55, "rgba(12, 22, 16, 0.24)");
+    g.addColorStop(1.0, "rgba(12, 22, 16, 0.0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(c);
+  }
+
+  _crearSombraContacto(radio = 1.0, opacidad = 0.48) {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(radio * 2, radio * 2),
+      new THREE.MeshBasicMaterial({
+        map: this.texSombraAO, transparent: true, opacity: opacidad, depthWrite: false
+      })
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.position.y = 0.022;
+    return m;
+  }
+
+  _iniciarReflejoAgua() {
+    this.rtReflejo = new THREE.WebGLRenderTarget(512, 512, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat
+    });
+    this.camReflejo = new THREE.PerspectiveCamera(66, 1, 0.1, 260);
+    this.planoCorteAgua = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.03);
+    this.aguaUniforms = {
+      tReflejo: { value: this.rtReflejo.texture },
+      uTime: { value: 0 },
+      uSunDir: { value: new THREE.Vector3(28, 36, -6).normalize() },
+      uCamPos: { value: new THREE.Vector3() }
+    };
+  }
+
+  _iniciarPostProceso() {
+    try {
+      const pr = this.renderer.getPixelRatio();
+      const w = Math.max(2, Math.floor(innerWidth * pr));
+      const h = Math.max(2, Math.floor(innerHeight * pr));
+      this.rtEscena = new THREE.WebGLRenderTarget(w, h, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat
+      });
+      if (THREE.DepthTexture && (this.renderer.capabilities.isWebGL2 || this.renderer.extensions.get("WEBGL_depth_texture"))) {
+        this.rtEscena.depthTexture = new THREE.DepthTexture(w, h);
+        this.rtEscena.depthTexture.type = THREE.UnsignedShortType;
+      }
+
+      this.postUniforms = {
+        tDiffuse: { value: this.rtEscena.texture },
+        tDepth: { value: this.rtEscena.depthTexture || null },
+        uHasDepth: { value: this.rtEscena.depthTexture ? 1.0 : 0.0 },
+        uResolution: { value: new THREE.Vector2(w, h) },
+        uSunScreen: { value: new THREE.Vector2(0.5, 0.8) },
+        uSunVis: { value: 0.0 },
+        uCameraNear: { value: this.camera.near },
+        uCameraFar: { value: this.camera.far },
+        uExposure: { value: 0.84 }
+      };
+
+      this.postScene = new THREE.Scene();
+      this.postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      const postMat = new THREE.ShaderMaterial({
+        uniforms: this.postUniforms,
+        depthWrite: false,
+        depthTest: false,
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = vec4(position.xy, 0.0, 1.0);
+          }
+        `,
+        fragmentShader: `
+          precision highp float;
+          uniform sampler2D tDiffuse;
+          uniform sampler2D tDepth;
+          uniform float uHasDepth;
+          uniform vec2 uResolution;
+          uniform vec2 uSunScreen;
+          uniform float uSunVis;
+          uniform float uCameraNear;
+          uniform float uCameraFar;
+          uniform float uExposure;
+          varying vec2 vUv;
+
+          float linearDepth(vec2 uv) {
+            float z = texture2D(tDepth, uv).x;
+            float viewZ = (uCameraNear * uCameraFar) / ((uCameraFar - uCameraNear) * z - uCameraFar);
+            return clamp(-viewZ / uCameraFar, 0.0, 1.0);
+          }
+
+          vec3 acesFilm(vec3 x) {
+            float a = 2.51;
+            float b = 0.03;
+            float c = 2.43;
+            float d = 0.59;
+            float e = 0.14;
+            return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+          }
+
+          void main() {
+            vec2 px = 1.0 / uResolution;
+
+            // 0. Antialiasing FXAA en tiempo real para bordes ultra-limpios en 4K
+            vec3 rgbNW = texture2D(tDiffuse, vUv + vec2(-1.0, -1.0) * px).rgb;
+            vec3 rgbNE = texture2D(tDiffuse, vUv + vec2( 1.0, -1.0) * px).rgb;
+            vec3 rgbSW = texture2D(tDiffuse, vUv + vec2(-1.0,  1.0) * px).rgb;
+            vec3 rgbSE = texture2D(tDiffuse, vUv + vec2( 1.0,  1.0) * px).rgb;
+            vec3 rgbM  = texture2D(tDiffuse, vUv).rgb;
+            vec3 luma  = vec3(0.299, 0.587, 0.114);
+            float lumaNW = dot(rgbNW, luma);
+            float lumaNE = dot(rgbNE, luma);
+            float lumaSW = dot(rgbSW, luma);
+            float lumaSE = dot(rgbSE, luma);
+            float lumaM  = dot(rgbM,  luma);
+            float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+            float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+            vec2 dirFX;
+            dirFX.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+            dirFX.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+            float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125, 0.0078125);
+            float rcpDirMin = 1.0 / (min(abs(dirFX.x), abs(dirFX.y)) + dirReduce);
+            dirFX = clamp(dirFX * rcpDirMin, vec2(-8.0), vec2(8.0)) * px;
+            vec3 rgbA = 0.5 * (
+              texture2D(tDiffuse, vUv + dirFX * (1.0 / 3.0 - 0.5)).rgb +
+              texture2D(tDiffuse, vUv + dirFX * (2.0 / 3.0 - 0.5)).rgb
+            );
+            vec3 rgbB = rgbA * 0.5 + 0.25 * (
+              texture2D(tDiffuse, vUv + dirFX * -0.5).rgb +
+              texture2D(tDiffuse, vUv + dirFX *  0.5).rgb
+            );
+            float lumaB = dot(rgbB, luma);
+            vec3 col = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+
+            // 1. Oclusión Ambiental en Espacio de Pantalla (SSAO suave de contacto)
+            float ao = 1.0;
+            if (uHasDepth > 0.5) {
+              float dC = linearDepth(vUv);
+              if (dC < 0.75) {
+                float r = 3.2;
+                float d1 = linearDepth(vUv + vec2( r,  0.0) * px);
+                float d2 = linearDepth(vUv + vec2(-r,  0.0) * px);
+                float d3 = linearDepth(vUv + vec2( 0.0,  r) * px);
+                float d4 = linearDepth(vUv + vec2( 0.0, -r) * px);
+                float d5 = linearDepth(vUv + vec2( r * 2.2,  r * 2.2) * px);
+                float d6 = linearDepth(vUv + vec2(-r * 2.2, -r * 2.2) * px);
+                float diff = max(0.0, dC - d1) + max(0.0, dC - d2) + max(0.0, dC - d3) + max(0.0, dC - d4)
+                           + max(0.0, dC - d5) * 0.7 + max(0.0, dC - d6) * 0.7;
+                ao = clamp(1.0 - diff * 42.0, 0.68, 1.0);
+              }
+            }
+            col *= mix(vec3(0.82, 0.88, 0.84), vec3(1.0), ao);
+
+            // 2. Bloom físico optimizado (8 muestras radiales = 3x más rápido, mismo halación suave)
+            vec3 bloom = vec3(0.0);
+            float bRad = 5.5;
+            vec2 bDirs[8];
+            bDirs[0] = vec2( 1.0,  0.0); bDirs[1] = vec2(-1.0,  0.0);
+            bDirs[2] = vec2( 0.0,  1.0); bDirs[3] = vec2( 0.0, -1.0);
+            bDirs[4] = vec2( 0.71,  0.71); bDirs[5] = vec2(-0.71,  0.71);
+            bDirs[6] = vec2( 0.71, -0.71); bDirs[7] = vec2(-0.71, -0.71);
+            for (int bi = 0; bi < 8; bi++) {
+              vec3 s = texture2D(tDiffuse, vUv + bDirs[bi] * px * bRad).rgb;
+              float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
+              bloom += s * smoothstep(0.72, 1.45, lum);
+            }
+            col += (bloom / 8.0) * 0.24;
+
+            // 3. Trazado de Rayos Volumétrico optimizado (10 pasos crepusculares hacia el sol)
+            if (uSunVis > 0.01) {
+              vec2 delta = (uSunScreen - vUv) * (0.76 / 10.0);
+              vec2 coord = vUv;
+              float decay = 1.0;
+              vec3 rays = vec3(0.0);
+              for (int i = 0; i < 10; i++) {
+                coord += delta;
+                vec2 cClamped = clamp(coord, 0.002, 0.998);
+                vec3 samp = texture2D(tDiffuse, cClamped).rgb;
+                float skyMask = 1.0;
+                if (uHasDepth > 0.5) {
+                  skyMask = smoothstep(0.45, 0.88, linearDepth(cClamped));
+                }
+                float br = max(0.0, dot(samp, vec3(0.333)) - 0.58) * skyMask;
+                rays += vec3(1.0, 0.91, 0.68) * br * decay;
+                decay *= 0.89;
+              }
+              float distSol = length((vUv - uSunScreen) * vec2(uResolution.x / uResolution.y, 1.0));
+              float focoSol = smoothstep(1.35, 0.0, distSol);
+              col += (rays / 10.0) * uSunVis * (0.55 + 0.65 * focoSol);
+            }
+
+            // 4. Micro-nitidez + viñeta óptica cinematográfica + ACES Tone Mapping + sRGB
+            vec3 nS = texture2D(tDiffuse, vUv + vec2(0.0, px.y)).rgb
+                    + texture2D(tDiffuse, vUv - vec2(0.0, px.y)).rgb
+                    + texture2D(tDiffuse, vUv + vec2(px.x, 0.0)).rgb
+                    + texture2D(tDiffuse, vUv - vec2(px.x, 0.0)).rgb;
+            col = mix(col, col * 1.18 - nS * 0.045, 0.35);
+
+            float vig = smoothstep(1.18, 0.32, length(vUv - 0.5));
+            col *= mix(0.86, 1.02, vig);
+
+            col = acesFilm(col * uExposure);
+            col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `
+      });
+      const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat);
+      quad.frustumCulled = false;
+      this.postScene.add(quad);
+      this.usarPostProceso = true;
+    } catch (_) {
+      this.usarPostProceso = false;
+    }
   }
 
   _crearTexturaBrillo() {
@@ -750,46 +1063,49 @@ class Juego {
 
   _crearTexturaCarta() {
     const c = document.createElement("canvas");
-    c.width = 256; c.height = 320;
+    c.width = 1024; c.height = 1280;
     const ctx = c.getContext("2d");
+    ctx.scale(4, 4);
     ctx.fillStyle = "#faf3e3";
     ctx.fillRect(0, 0, 256, 320);
-    ctx.strokeStyle = "rgba(130, 110, 88, 0.22)";
-    ctx.lineWidth = 2;
-    for (let y = 52; y < 280; y += 22) {
+    ctx.strokeStyle = "rgba(115, 95, 74, 0.26)";
+    ctx.lineWidth = 1.5;
+    for (let y = 52; y < 280; y += 20) {
       ctx.beginPath();
       ctx.moveTo(26, y);
-      ctx.lineTo(210 + Math.sin(y) * 18, y);
+      ctx.lineTo(212 + Math.sin(y) * 16, y);
       ctx.stroke();
     }
-    ctx.strokeStyle = "rgba(85, 68, 52, 0.35)";
+    ctx.strokeStyle = "rgba(85, 68, 52, 0.38)";
     ctx.lineWidth = 1.5;
     ctx.strokeRect(10, 10, 236, 300);
     const tex = new THREE.CanvasTexture(c);
     tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = 16;
     return tex;
   }
 
   _crearTexturaFollaje() {
     const c = document.createElement("canvas");
-    c.width = 512; c.height = 512;
+    c.width = 1536; c.height = 1536;
     const ctx = c.getContext("2d");
+    ctx.scale(3, 3);
     ctx.clearRect(0, 0, 512, 512);
-    // Ramitas finas
-    ctx.strokeStyle = "#4d3c2b";
-    ctx.lineWidth = 5;
+    // Ramitas finas de alta definición
+    ctx.strokeStyle = "#473626";
+    ctx.lineWidth = 4.5;
     ctx.beginPath(); ctx.moveTo(256, 480); ctx.quadraticCurveTo(250, 290, 256, 110); ctx.stroke();
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 2.6;
     ctx.beginPath(); ctx.moveTo(256, 340); ctx.lineTo(130, 210); ctx.moveTo(256, 300); ctx.lineTo(385, 190); ctx.stroke();
-    // Racimo orgánico de hojas botánicas iluminadas por el sol
-    const tonos = ["#3a6b35", "#4c8040", "#5f9446", "#74a64c", "#8eb854", "#315b2d", "#a6bd53"];
-    for (let i = 0; i < 145; i++) {
+    // Racimo botánico denso de hojas nítidas iluminadas por el sol
+    const tonos = ["#315f2d", "#3f7437", "#50883f", "#649c46", "#7eb04e", "#2b5227", "#98b850"];
+    for (let i = 0; i < 210; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const rad = Math.pow(Math.random(), 0.65) * 195;
+      const rad = Math.pow(Math.random(), 0.65) * 198;
       const x = 256 + Math.cos(ang) * rad;
       const y = 250 + Math.sin(ang) * rad * 0.92;
-      const rx = 14 + Math.random() * 18;
-      const ry = 7 + Math.random() * 9;
+      const rx = 12 + Math.random() * 17;
+      const ry = 6 + Math.random() * 8;
       ctx.save();
       ctx.translate(x, y);
       ctx.rotate(Math.random() * Math.PI * 2);
@@ -797,13 +1113,14 @@ class Juego {
       ctx.beginPath();
       ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = "rgba(255, 245, 195, 0.22)";
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(-rx * 0.7, 0); ctx.lineTo(rx * 0.7, 0); ctx.stroke();
+      ctx.strokeStyle = "rgba(255, 248, 205, 0.28)";
+      ctx.lineWidth = 0.85;
+      ctx.beginPath(); ctx.moveTo(-rx * 0.72, 0); ctx.lineTo(rx * 0.72, 0); ctx.stroke();
       ctx.restore();
     }
     const tex = new THREE.CanvasTexture(c);
     tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = 16;
     return tex;
   }
 
@@ -811,11 +1128,12 @@ class Juego {
     const enHabitacion = modo === "HABITACION";
     if (this.grupoUmbral) this.grupoUmbral.visible = !enHabitacion;
     if (this.grupoParque) this.grupoParque.visible = !enHabitacion;
+    if (this.fondoHabitacion) this.fondoHabitacion.visible = enHabitacion;
+    if (this.esfera360) this.esfera360.visible = !enHabitacion;
     this.orbes.forEach((o) => { o.grupo.visible = !enHabitacion; });
     this.scene.fog = enHabitacion ? null : this.nieblaParque;
-    if (this.esfera360) {
-      this.esfera360.rotation.y = Math.PI * 0.5;
-    }
+    this.scene.background = enHabitacion ? new THREE.Color(0x0b1118) : null;
+    if (this.renderer && this.renderer.shadowMap) this.renderer.shadowMap.needsUpdate = true;
   }
 
   _construirManoYCelular() {
@@ -824,9 +1142,12 @@ class Juego {
     g.rotation.set(-0.14, -0.22, 0.07);
 
     const c = document.createElement("canvas");
-    c.width = 256; c.height = 512;
+    c.width = 512; c.height = 1024;
     this.pantallaCtx = c.getContext("2d");
+    this.pantallaCtx.scale(2, 2);
     this.pantallaTex = new THREE.CanvasTexture(c);
+    this.pantallaTex.encoding = THREE.sRGBEncoding;
+    this.pantallaTex.anisotropy = 16;
     this._dibujarPantalla("aislamiento");
 
     const chasis = new THREE.Mesh(
@@ -1062,15 +1383,16 @@ class Juego {
     this.luzTotem.position.set(0, 1.45, 0.2);
     g.add(this.luzTotem);
 
-    // Placa holográfica elegante sobre el monolito
+    // Placa holográfica 2K ultra-nítida sobre el monolito
     const c = document.createElement("canvas");
-    c.width = 512; c.height = 200;
+    c.width = 2048; c.height = 800;
     const ctx = c.getContext("2d");
-    ctx.fillStyle = "rgba(12, 24, 20, 0.86)";
+    ctx.scale(4, 4);
+    ctx.fillStyle = "rgba(12, 24, 20, 0.88)";
     ctx.beginPath();
     ctx.roundRect ? ctx.roundRect(10, 10, 492, 180, 26) : ctx.rect(10, 10, 492, 180);
     ctx.fill();
-    ctx.strokeStyle = "rgba(216, 180, 106, 0.72)";
+    ctx.strokeStyle = "rgba(216, 180, 106, 0.78)";
     ctx.lineWidth = 3;
     ctx.stroke();
     ctx.textAlign = "center";
@@ -1084,9 +1406,12 @@ class Juego {
     ctx.font = "600 20px sans-serif";
     ctx.fillText("Pulsa [E] para depositarlo y abrir", 256, 152);
 
+    const texCartel = new THREE.CanvasTexture(c);
+    texCartel.encoding = THREE.sRGBEncoding;
+    texCartel.anisotropy = 16;
     const cartel = new THREE.Mesh(
       new THREE.PlaneGeometry(1.36, 0.54),
-      new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, side: THREE.DoubleSide })
+      new THREE.MeshBasicMaterial({ map: texCartel, transparent: true, side: THREE.DoubleSide })
     );
     cartel.position.set(0, 1.72, 0.2);
     this.cartelUmbral = cartel;
@@ -1209,29 +1534,74 @@ class Juego {
       g.add(p);
     }
 
-    // 3. Estanque natural reflectante (usa IBL del cielo 360°)
+    // 3. Estanque natural con ESPEJO DE TRAZADO PLANAR EN TIEMPO REAL + ondas Fresnel + destellos solares
     const est = CONFIG.mundo.estanque;
     const fondoEst = new THREE.Mesh(
-      new THREE.CircleGeometry(est.r + 0.5, 40),
-      new THREE.MeshStandardMaterial({ color: 0x162b26, roughness: 0.95 })
+      new THREE.CircleGeometry(est.r + 0.5, 48),
+      new THREE.MeshStandardMaterial({ color: 0x0f221e, roughness: 0.95 })
     );
     fondoEst.rotation.x = -Math.PI / 2;
-    fondoEst.position.set(est.x, 0.01, est.z);
+    fondoEst.position.set(est.x, 0.008, est.z);
     g.add(fondoEst);
 
-    this.agua = new THREE.Mesh(
-      new THREE.CircleGeometry(est.r, 48),
-      new THREE.MeshStandardMaterial({
-        color: 0x3b6e6c, roughness: 0.07, metalness: 0.45,
-        transparent: true, opacity: 0.86, envMapIntensity: 1.7
-      })
-    );
+    const matAguaEspejo = new THREE.ShaderMaterial({
+      uniforms: this.aguaUniforms,
+      transparent: true,
+      vertexShader: `
+        varying vec4 vClip;
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vClip = projectionMatrix * viewMatrix * wp;
+          gl_Position = vClip;
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform sampler2D tReflejo;
+        uniform float uTime;
+        uniform vec3 uSunDir;
+        uniform vec3 uCamPos;
+        varying vec4 vClip;
+        varying vec3 vWorldPos;
+
+        void main() {
+          vec2 p = vWorldPos.xz;
+          float w1 = sin(p.x * 2.6 + uTime * 1.35) * cos(p.y * 2.2 - uTime * 1.05);
+          float w2 = sin((p.x + p.y) * 4.8 - uTime * 1.9) * 0.5;
+          float w3 = cos((p.x - p.y * 1.3) * 8.2 + uTime * 2.4) * 0.25;
+          vec2 wave = vec2(w1 + w2, w2 - w3) * 0.018;
+
+          vec3 N = normalize(vec3(wave.x * 3.8, 1.0, wave.y * 3.8));
+          vec3 V = normalize(uCamPos - vWorldPos);
+
+          vec2 reflUv = (vClip.xy / max(0.001, vClip.w)) * 0.5 + 0.5;
+          reflUv.y = 1.0 - reflUv.y;
+          reflUv = clamp(reflUv + wave * 0.85, 0.004, 0.996);
+
+          vec3 reflCol = texture2D(tReflejo, reflUv).rgb;
+          vec3 deepCol = vec3(0.07, 0.20, 0.18);
+          vec3 shallowCol = vec3(0.16, 0.36, 0.33);
+          float fresnel = 0.08 + 0.92 * pow(clamp(1.0 - dot(N, V), 0.0, 1.0), 3.6);
+
+          vec3 H = normalize(uSunDir + V);
+          float spec = pow(max(dot(N, H), 0.0), 220.0) * 2.6 + pow(max(dot(N, H), 0.0), 36.0) * 0.28;
+
+          vec3 waterCol = mix(mix(shallowCol, deepCol, 0.55), reflCol * 1.06, clamp(fresnel * 1.12, 0.18, 0.94));
+          waterCol += vec3(1.0, 0.93, 0.72) * spec;
+
+          gl_FragColor = vec4(waterCol, 0.93);
+        }
+      `
+    });
+
+    this.agua = new THREE.Mesh(new THREE.CircleGeometry(est.r, 64), matAguaEspejo);
     this.agua.rotation.x = -Math.PI / 2;
     this.agua.position.set(est.x, 0.045, est.z);
-    this.agua.receiveShadow = true;
     g.add(this.agua);
 
-    // Piedras de río, juncos y nenúfares en la orilla del estanque
+    // Piedras de río con sombra de contacto AO en la orilla del estanque
     for (let i = 0; i < 26; i++) {
       const a = (i / 26) * Math.PI * 2;
       const rx = est.x + Math.cos(a) * (est.r + 0.15 + Math.sin(i * 2.1) * 0.35);
@@ -1246,8 +1616,8 @@ class Juego {
     }
 
     // Nenúfares flotando en el agua
-    const matNenufar = new THREE.MeshStandardMaterial({ color: 0x3f7d44, roughness: 0.45, side: THREE.DoubleSide });
-    const matFlor = new THREE.MeshStandardMaterial({ color: 0xffeef2, roughness: 0.4 });
+    const matNenufar = new THREE.MeshStandardMaterial({ color: 0x3b7840, roughness: 0.42, side: THREE.DoubleSide });
+    const matFlor = new THREE.MeshStandardMaterial({ color: 0xffeef2, roughness: 0.35 });
     for (let i = 0; i < 16; i++) {
       const a = 2.1 + (i / 16) * 2.8;
       const r = est.r * (0.42 + (i % 5) * 0.11);
@@ -1266,7 +1636,7 @@ class Juego {
       }
     }
 
-    // 4. Árboles botánicos realistas (corteza fotográfica + copas de hojas orgánicas, cero esferas low-poly)
+    // 4. Árboles botánicos realistas (corteza con relieve + copas de hojas + sombra AO de raíz)
     const arbolesPos = [
       [-9.5, -12.0, 1.15], [9.2, -11.5, 1.05], [-13.5, -24.0, 1.3],
       [-11.0, -35.5, 1.2], [9.5, -42.0, 1.25], [-5.2, -45.0, 1.15],
@@ -1278,7 +1648,68 @@ class Juego {
       g.add(this._crearArbolRealista(ax, az, esc, idx));
     });
 
-    // 5. Flores silvestres y hojas caídas sobre el césped
+    // 5. Hierba 3D física mecida por el viento (1,500 briznas optimizadas en bordes y claros)
+    const nBriznas = 1500;
+    const geoBrizna = new THREE.ConeGeometry(0.042, 0.35, 3);
+    geoBrizna.translate(0, 0.17, 0);
+    this.vientoUniform = { value: 0 };
+    const matBrizna = new THREE.MeshStandardMaterial({
+      color: 0x6f994a, roughness: 0.72, metalness: 0.02, side: THREE.DoubleSide
+    });
+    matBrizna.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = this.vientoUniform;
+      sh.vertexShader = "uniform float uTime;\n" + sh.vertexShader.replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+         #ifdef USE_INSTANCING
+           float sway = sin(uTime * 2.1 + instanceMatrix[3][0] * 0.7 + instanceMatrix[3][2] * 0.6) * 0.075 * (position.y / 0.34);
+           transformed.x += sway;
+           transformed.z += sway * 0.5;
+         #endif`
+      );
+    };
+    const instHierba = new THREE.InstancedMesh(geoBrizna, matBrizna, nBriznas);
+    instHierba.receiveShadow = true;
+    const dummy = new THREE.Object3D();
+    const colBrizna = new THREE.Color();
+    let idxH = 0;
+    for (let i = 0; i < nBriznas * 2 && idxH < nBriznas; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const rad = 3.5 + Math.pow(Math.random(), 0.75) * 34;
+      const hx = cx + Math.cos(ang) * rad;
+      const hz = -6.0 - Math.random() * 48.0;
+      if (Math.hypot(hx - est.x, hz - est.z) < est.r + 0.85) continue;
+      if (Math.abs(hx) < 2.25 && hz > -49) continue;
+      if (Math.hypot(hx, hz + 24.5) < 3.4 || Math.hypot(hx + 0.2, hz + 46.8) < 3.8) continue;
+      if (hz < -18 && hz > -29 && Math.abs(hx) < 10.5) continue;
+      dummy.position.set(hx, 0, hz);
+      dummy.rotation.set((Math.random() - 0.5) * 0.22, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.22);
+      const sY = 0.65 + Math.random() * 0.85;
+      dummy.scale.set(0.8 + Math.random() * 0.5, sY, 0.8 + Math.random() * 0.5);
+      dummy.updateMatrix();
+      instHierba.setMatrixAt(idxH, dummy.matrix);
+      colBrizna.setHSL(0.24 + (Math.random() - 0.5) * 0.05, 0.44, 0.38 + Math.random() * 0.16);
+      instHierba.setColorAt(idxH, colBrizna);
+      idxH++;
+    }
+    instHierba.count = idxH;
+    instHierba.instanceMatrix.needsUpdate = true;
+    if (instHierba.instanceColor) instHierba.instanceColor.needsUpdate = true;
+    g.add(instHierba);
+
+    // 6. Haces volumétricos 3D de sol matinal filtrándose entre las copas
+    const matRayoSol = new THREE.MeshBasicMaterial({
+      map: this.texBrillo, color: 0xffe8a3, transparent: true, opacity: 0.11,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
+    });
+    [[-4.5, -15], [3.5, -18], [-6.5, -29], [4.2, -36], [0.5, -45]].forEach(([rx, rz]) => {
+      const rayo = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 13.5), matRayoSol);
+      rayo.position.set(rx + 2.2, 5.2, rz + 0.5);
+      rayo.rotation.set(0.08, -0.35, -0.52);
+      g.add(rayo);
+    });
+
+    // 7. Flores silvestres sobre el césped
     const coloresFlor = [0xfff8dc, 0xffd97d, 0xf2c6de, 0xd8f3dc];
     for (let i = 0; i < 65; i++) {
       const ang = Math.random() * Math.PI * 2;
@@ -1296,7 +1727,7 @@ class Juego {
       g.add(flor);
     }
 
-    // 6. Motas de polvo solar dorado flotando suavemente
+    // 8. Motas de polvo solar dorado flotando suavemente
     const nPart = 420;
     const posArr = new Float32Array(nPart * 3);
     for (let i = 0; i < nPart * 3; i += 3) {
@@ -1324,9 +1755,12 @@ class Juego {
     arbol.position.set(x, 0, z);
     arbol.scale.setScalar(escala);
 
-    // Tronco esculpido con base ensanchada y corteza fotográfica real
+    // Sombra de contacto AO bajo el tronco
+    arbol.add(this._crearSombraContacto(1.55, 0.55));
+
+    // Tronco esculpido con base ensanchada y corteza fotográfica real con relieve
     const tronco = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.46, 4.4, 12),
+      new THREE.CylinderGeometry(0.24, 0.48, 4.4, 14),
       this.mats.corteza
     );
     tronco.position.y = 2.15;
@@ -1371,6 +1805,9 @@ class Juego {
 
   _crearBancoRoble() {
     const banco = new THREE.Group();
+    const sombra = this._crearSombraContacto(1.35, 0.52);
+    sombra.scale.set(1.35, 0.65, 1);
+    banco.add(sombra);
     // Listones de roble para asiento y respaldo
     for (let i = 0; i < 4; i++) {
       const liston = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.055, 0.11), this.mats.madera);
@@ -1450,6 +1887,7 @@ class Juego {
     const lista = await Almacen.obtenerHuellas();
     lista.forEach((h) => this._crearOrbe(h));
     this._actualizarContador();
+    if (this.renderer && this.renderer.shadowMap) this.renderer.shadowMap.needsUpdate = true;
   }
 
   // Recuerdo integrado físicamente en un objeto real del parque (banco, árbol, carta, farol, barquito, hojas)
@@ -1556,8 +1994,49 @@ class Juego {
       g.add(roca, hojaN, loto);
       flotante = loto;
       luzY = 0.55;
+    } else if (tipo === "semilla_brote") {
+      // Santuario botánico nacido de una semilla: piedra musgosa + brote vivo luminoso + carta lacrada
+      g.add(this._crearSombraContacto(0.95, 0.54));
+      const basePiedra = new THREE.Mesh(new THREE.DodecahedronGeometry(0.42, 1), this.mats.piedra);
+      basePiedra.scale.set(1.4, 0.38, 1.2);
+      basePiedra.position.y = 0.12;
+      basePiedra.castShadow = true; basePiedra.receiveShadow = true;
+      g.add(basePiedra);
+
+      // Tallo verde curvado emergiendo de la tierra
+      const matTallo = new THREE.MeshStandardMaterial({ color: 0x4b8b4b, roughness: 0.55 });
+      const tallo = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.036, 0.68, 10), matTallo);
+      tallo.position.set(-0.08, 0.44, -0.04);
+      tallo.rotation.z = -0.14;
+      tallo.castShadow = true;
+      g.add(tallo);
+
+      // 3 hojas vivas translúcidas con brillo sutil del recuerdo
+      const matHojaViva = new THREE.MeshStandardMaterial({
+        color: 0x6fd46e, emissive: emo.luz, emissiveIntensity: 0.28, roughness: 0.38, side: THREE.DoubleSide
+      });
+      [[0.12, 0.58, 0.45], [-0.22, 0.68, -0.52], [0.04, 0.82, 0.15]].forEach(([hx, hy, rotZ], li) => {
+        const hv = new THREE.Mesh(new THREE.CircleGeometry(0.14, 10), matHojaViva);
+        hv.scale.set(1.55, 0.72, 1);
+        hv.position.set(hx, hy, (li - 1) * 0.06);
+        hv.rotation.set(-0.45, li * 1.1, rotZ);
+        hv.castShadow = true;
+        g.add(hv);
+      });
+
+      // Carta manuscrita apoyada junto al brote
+      const carta = this._crearCarta(emo.luz);
+      carta.position.set(0.16, 0.31, 0.1);
+      carta.rotation.set(0.18, 0.42, -0.1);
+      g.add(carta);
+
+      const luzLocal = new THREE.PointLight(emo.luz, 0.42, 3.6);
+      luzLocal.position.set(0, 0.75, 0);
+      g.add(luzLocal);
+      luzY = 0.78;
     } else {
-      // Piedra plana de jardín + carta/sobre manuscrito + hojas otoñales (sobre_sendero, piedras_hojas o huella nueva)
+      // Piedra plana de jardín + carta/sobre manuscrito + hojas otoñales (sobre_sendero, piedras_hojas)
+      g.add(this._crearSombraContacto(0.88, 0.48));
       const piedra = new THREE.Mesh(new THREE.DodecahedronGeometry(0.46, 1), this.mats.piedra);
       piedra.scale.set(1.35, 0.42, 1.15);
       piedra.position.y = 0.14;
@@ -1585,19 +2064,19 @@ class Juego {
 
     const spriteCore = new THREE.Sprite(
       new THREE.SpriteMaterial({
-        map: this.texBrillo, color: 0xffffff, transparent: true, opacity: 0.72,
+        map: this.texBrillo, color: 0xffffff, transparent: true, opacity: 0.55,
         blending: THREE.AdditiveBlending, depthWrite: false
       })
     );
-    spriteCore.scale.set(0.48, 0.48, 1);
+    spriteCore.scale.set(0.32, 0.32, 1);
 
     const halo = new THREE.Sprite(
       new THREE.SpriteMaterial({
-        map: this.texBrillo, color: emo.luz, transparent: true, opacity: 0.56,
+        map: this.texBrillo, color: emo.luz, transparent: true, opacity: 0.34,
         blending: THREE.AdditiveBlending, depthWrite: false
       })
     );
-    halo.scale.set(1.45, 1.45, 1);
+    halo.scale.set(1.05, 1.05, 1);
 
     // Hitbox invisible generosa para interactuar fácilmente con [E]
     const nucleo = new THREE.Mesh(
@@ -1642,7 +2121,7 @@ class Juego {
     this.puedeMoverse = false;
     this.manoGrupo.visible = false;
     const prog = Almacen.progreso();
-    if (prog.historiaCompleta) this.dom.btnIrParque.classList.remove("oculto");
+    if (prog.historiaCompleta && this.dom.btnIrParque) this.dom.btnIrParque.classList.remove("oculto");
   }
 
   _irDirectoAlParque() {
@@ -1754,8 +2233,8 @@ class Juego {
       this.scene.background = this.texturaParque;
     }
 
-    this.hemi.intensity = 1.15;
-    this.sol.intensity = 1.25;
+    this.hemi.intensity = 0.58;
+    this.sol.intensity = 1.65;
     this.audio.modoAislamiento(false);
 
     this.camera.up.set(0, 1, 0);
@@ -2045,9 +2524,22 @@ class Juego {
       this.camera.getWorldDirection(dir);
       dir.y = 0; dir.normalize();
 
+      // Calcular posición limpia frente al jugador (evitando caer dentro del estanque)
+      let px = this.camera.position.x + dir.x * 2.75;
+      let pz = this.camera.position.z + dir.z * 2.75;
+      const est = CONFIG.mundo.estanque;
+      const dEst = Math.hypot(px - est.x, pz - est.z);
+      if (dEst < est.r + 1.1) {
+        const angE = Math.atan2(pz - est.z, px - est.x);
+        px = est.x + Math.cos(angE) * (est.r + 1.15);
+        pz = est.z + Math.sin(angE) * (est.r + 1.15);
+      }
+
       const nueva = {
         id: "h-" + Date.now(),
         emocion: this.emocionElegida,
+        lugar: "Brote sembrado en el santuario",
+        objeto: "semilla_brote",
         titulo: this.dom.mcTitulo.value.trim(),
         autor: this.dom.mcAutor.value.trim() || "Anónimo",
         fecha: new Date().toLocaleDateString("es-ES", { month: "long", year: "numeric" }),
@@ -2056,35 +2548,37 @@ class Juego {
         cancion: `${this.buscadorYT.seleccionada.artista} — ${this.buscadorYT.seleccionada.titulo}`,
         audio: this.grabadora.dataUrl || null,
         pos: {
-          x: Number((this.camera.position.x + dir.x * 2.6).toFixed(2)),
-          y: Number((1.5 + Math.random() * 0.6).toFixed(2)),
-          z: Number((this.camera.position.z + dir.z * 2.6).toFixed(2))
+          x: Number(px.toFixed(2)),
+          y: 0,
+          z: Number(pz.toFixed(2))
         }
       };
 
       await Almacen.guardarHuella(nueva);
-      this._crearOrbe(nueva);
+      const orbeNuevo = this._crearOrbe(nueva);
       this._actualizarContador();
-      this.audio.tocarCampana();
-      this._cerrarModalCrear();
 
+      // Cerrar modal sin bloquear aún para mostrar la cinemática de siembra del objeto
+      this.dom.modalCrear.classList.remove("abierto");
       this.dom.formCrear.reset();
       this.grabadora.limpiar();
       this.dom.mcAudioPrev.classList.add("oculto");
       this.dom.mcBorrarVoz.classList.add("oculto");
       this.buscadorYT.reset();
 
-      if (!Almacen.progreso().huellaPropia) {
-        Almacen.guardarProgreso({ huellaPropia: true });
+      const primeraVez = !Almacen.progreso().huellaPropia;
+      if (primeraVez) Almacen.guardarProgreso({ huellaPropia: true });
+
+      await this._animarSiembraHuella(nueva, orbeNuevo);
+
+      if (primeraVez) {
         this._lanzarEpilogo();
-      } else {
-        this._toast("✦ Tu huella ya brilla en el parque.");
       }
     });
 
     // Botones de título, modales y pausa
     this.dom.btnEmpezar.addEventListener("click", () => this._comenzarHistoria());
-    this.dom.btnIrParque.addEventListener("click", () => this._irDirectoAlParque());
+    if (this.dom.btnIrParque) this.dom.btnIrParque.addEventListener("click", () => this._irDirectoAlParque());
     this.dom.btnNuevaHuella.addEventListener("click", () => this._abrirModalCrear());
     this.dom.btnPausa.addEventListener("click", () => this._abrirPausa());
 
@@ -2170,6 +2664,7 @@ class Juego {
     this.dom.mhYt.innerHTML = "";
     const iframe = document.createElement("iframe");
     iframe.src = YT.embed(h.youtubeId, true);
+    iframe.referrerPolicy = "strict-origin-when-cross-origin";
     iframe.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
     iframe.allowFullscreen = true;
     this.dom.mhYt.appendChild(iframe);
@@ -2336,6 +2831,142 @@ class Juego {
     this._reactivarCamara();
   }
 
+  async _animarSiembraHuella(nueva, orbe) {
+    if (!orbe || !orbe.grupo) return;
+    const emo = CONFIG.emociones[nueva.emocion] || CONFIG.emociones.gratitud;
+
+    this.estado = "SIEMBRA";
+    this.puedeMoverse = false;
+    this.dom.prompt.classList.remove("visible");
+    this.dom.etiqOrbe.classList.remove("visible");
+    document.body.classList.add("cine");
+
+    // Ocultar inicialmente el objeto hasta que la semilla toque tierra
+    orbe.grupo.scale.set(0.001, 0.001, 0.001);
+
+    const animar = (ms, fn) => new Promise((res) => {
+      const t0 = performance.now();
+      const paso = (now) => {
+        const k = Math.min(1, (now - t0) / ms);
+        const ease = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+        fn(k, ease);
+        if (k < 1) requestAnimationFrame(paso);
+        else res();
+      };
+      requestAnimationFrame(paso);
+    });
+
+    // Orientar suavemente la cámara hacia el punto exacto donde caerá la semilla
+    const objPos = orbe.grupo.position.clone();
+    const dx = objPos.x - this.camera.position.x;
+    const dz = objPos.z - this.camera.position.z;
+    const yawObj = Math.atan2(-dx, -dz);
+    let dYaw = yawObj - this.yaw;
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const yaw0 = this.yaw, pitch0 = this.pitch;
+
+    // Crear la semilla luminosa dorada que desciende en arco hacia la tierra
+    const semilla = new THREE.Group();
+    const grano = new THREE.Mesh(
+      new THREE.SphereGeometry(0.065, 16, 16),
+      new THREE.MeshBasicMaterial({ color: 0xfff8dc })
+    );
+    grano.scale.set(0.8, 1.35, 0.8);
+    const haloSem = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: this.texBrillo, color: emo.luz, transparent: true, opacity: 0.95,
+        blending: THREE.AdditiveBlending, depthWrite: false
+      })
+    );
+    haloSem.scale.set(0.85, 0.85, 1);
+    const luzSem = new THREE.PointLight(emo.luz, 1.8, 5.5);
+    semilla.add(grano, haloSem, luzSem);
+
+    const pInicio = this.camera.position.clone().add(new THREE.Vector3(
+      -Math.sin(yaw0) * 0.65, -0.22, -Math.cos(yaw0) * 0.65
+    ));
+    semilla.position.copy(pInicio);
+    this.scene.add(semilla);
+
+    // Fase 1: La semilla vuela en arco suave y se sumerge en la tierra
+    await animar(950, (k, e) => {
+      this.yaw = yaw0 + dYaw * e;
+      this.pitch = pitch0 + (-0.34 - pitch0) * e;
+      this._aplicarRotacion();
+
+      semilla.position.x = pInicio.x + (objPos.x - pInicio.x) * e;
+      semilla.position.z = pInicio.z + (objPos.z - pInicio.z) * e;
+      semilla.position.y = pInicio.y * (1 - e) + 0.06 * e + Math.sin(k * Math.PI) * 0.48;
+      semilla.rotation.y = k * 5.0;
+    });
+
+    this.scene.remove(semilla);
+    this.audio.tocarCampana();
+
+    // Ondas concéntricas de luz al germinar en el césped
+    const crearAnilloGerminar = (demoraMs) => {
+      setTimeout(() => {
+        const rg = new THREE.RingGeometry(0.18, 0.28, 48);
+        const rm = new THREE.MeshBasicMaterial({
+          color: emo.luz, side: THREE.DoubleSide, transparent: true, opacity: 0.92,
+          blending: THREE.AdditiveBlending, depthWrite: false
+        });
+        const meshR = new THREE.Mesh(rg, rm);
+        meshR.rotation.x = -Math.PI / 2;
+        meshR.position.set(objPos.x, 0.04, objPos.z);
+        this.scene.add(meshR);
+        animar(1250, (k) => {
+          const sc = 1 + k * 9.5;
+          meshR.scale.set(sc, sc, 1);
+          rm.opacity = (1 - k) * 0.9;
+        }).then(() => {
+          this.scene.remove(meshR);
+          rg.dispose(); rm.dispose();
+        });
+      }, demoraMs);
+    };
+    crearAnilloGerminar(0);
+    crearAnilloGerminar(260);
+
+    // Fase 2: El santuario botánico (piedra + brote vivo + carta lacrada) brota y florece desde la tierra
+    this.dom.subtitulos.textContent = `✦ Tu semilla echó raíces · «${nueva.titulo}»`;
+    this.dom.subtitulos.classList.add("visible");
+
+    await animar(1350, (k) => {
+      // Curva elástica orgánica de brote (overshoot suave a 1.09 -> 1.0)
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      const spring = 1 + c3 * Math.pow(k - 1, 3) + c1 * Math.pow(k - 1, 2);
+      const s = Math.max(0.001, spring);
+      orbe.grupo.scale.set(s, s, s);
+      orbe.grupo.rotation.y = (1 - Math.min(1, k * 1.15)) * 0.85;
+      this.pitch = -0.34 + (-0.22 - (-0.34)) * k;
+      this._aplicarRotacion();
+    });
+
+    // Fase 3: Contemplación breve enfocando el nuevo objeto iluminado
+    const cam0 = this.camera.position.clone();
+    const perpX = -Math.cos(this.yaw) * 0.38;
+    const perpZ = Math.sin(this.yaw) * 0.38;
+    await animar(1250, (k, e) => {
+      this.camera.position.x = cam0.x + perpX * Math.sin(k * Math.PI);
+      this.camera.position.z = cam0.z + perpZ * Math.sin(k * Math.PI);
+      const lookDx = objPos.x - this.camera.position.x;
+      const lookDz = objPos.z - this.camera.position.z;
+      this.yaw = Math.atan2(-lookDx, -lookDz);
+      this.pitch = -0.22 + 0.08 * e;
+      this._aplicarRotacion();
+    });
+
+    this.dom.subtitulos.classList.remove("visible");
+    document.body.classList.remove("cine");
+    this.estado = "PARQUE";
+    this.puedeMoverse = true;
+    if (this.renderer && this.renderer.shadowMap) this.renderer.shadowMap.needsUpdate = true;
+    this._reactivarCamara();
+  }
+
   async _lanzarEpilogo() {
     this.estado = "CINE";
     this.puedeMoverse = false;
@@ -2348,6 +2979,7 @@ class Juego {
     this.estado = "PARQUE";
     this.puedeMoverse = true;
     this._setObjetivo("PARQUE DE LAS HUELLAS", "Sigue recorriendo cuando quieras", "Pulsa [N] para dejar otra huella");
+    this._reactivarCamara();
   }
 
   /* ------------------------------------------------------------------------
@@ -2477,10 +3109,10 @@ class Juego {
       this._actualizarBrujula();
     }
 
-    // Movimiento suave orgánico en la habitación (Acto I) para mayor inmersión
+    // Movimiento suave orgánico en la habitación (Acto I) dentro del encuadre fotográfico nativo 16:9
     if (this.estado === "CINE") {
-      this.yaw = Math.sin(t * 0.32) * 0.14;
-      this.pitch = -0.04 + Math.sin(t * 0.65) * 0.025;
+      this.yaw = Math.sin(t * 0.36) * 0.055;
+      this.pitch = -0.02 + Math.sin(t * 0.65) * 0.014;
       this._aplicarRotacion();
       if (this.manoGrupo && this.manoGrupo.visible) {
         this.manoGrupo.position.y = -0.2 + Math.sin(t * 2.2) * 0.008;
@@ -2520,8 +3152,8 @@ class Juego {
       this.lumen.userData.halo.scale.set(sc, sc, 1);
     }
 
-    // Esfera 360 infinita: sigue la posición de la cámara
-    if (this.esfera360) this.esfera360.position.copy(this.camera.position);
+    // Esfera 360° 4K del parque sigue a la cámara
+    if (this.esfera360 && this.esfera360.visible) this.esfera360.position.copy(this.camera.position);
 
     // Partículas solares y auras integradas en los objetos del parque (bancos, cartas, farol, barquito)
     if (this.particulas) this.particulas.rotation.y = t * 0.012;
@@ -2533,7 +3165,7 @@ class Juego {
       }
       if (o.polvo) o.polvo.rotation.y = t * 0.24;
       if (o.halo) {
-        const hs = 1.38 + Math.sin(t * 2.2 + o.fase) * 0.22;
+        const hs = 1.02 + Math.sin(t * 2.2 + o.fase) * 0.16;
         o.halo.scale.set(hs, hs, 1);
       }
     });
@@ -2552,7 +3184,68 @@ class Juego {
       this.proximoPajaro = t + 4.5 + Math.random() * 8;
     }
 
-    this.renderer.render(this.scene, this.camera);
+    // Viento en la hierba 3D y ondas del estanque
+    if (this.vientoUniform) this.vientoUniform.value = t;
+    if (this.aguaUniforms) {
+      this.aguaUniforms.uTime.value = t;
+      this.aguaUniforms.uCamPos.value.copy(this.camera.position);
+    }
+
+    this._renderizarEscena();
+  }
+
+  _renderizarEscena() {
+    this.frameIdx = (this.frameIdx || 0) + 1;
+
+    // 1. Pase de espejo planar optimizado (se actualiza cada 2 frames y solo cuando el parque es visible)
+    if (this.agua && this.rtReflejo && this.grupoParque && this.grupoParque.visible && (this.frameIdx % 2 === 1)) {
+      const nivelAgua = 0.045;
+      this.camReflejo.aspect = this.camera.aspect;
+      this.camReflejo.fov = this.camera.fov;
+      this.camReflejo.updateProjectionMatrix();
+      this.camReflejo.position.set(
+        this.camera.position.x,
+        2 * nivelAgua - this.camera.position.y,
+        this.camera.position.z
+      );
+      this.camReflejo.up.set(0, 1, 0);
+      if (this.estado === "TITULO") {
+        this.camReflejo.lookAt(0, -1.5, -30);
+      } else {
+        this.camReflejo.rotation.set(-this.pitch, this.yaw, 0, "YXZ");
+      }
+      if (this.esfera360 && this.esfera360.visible) this.esfera360.position.copy(this.camReflejo.position);
+      this.agua.visible = false;
+      this.renderer.clippingPlanes = [this.planoCorteAgua];
+      this.renderer.setRenderTarget(this.rtReflejo);
+      this.renderer.render(this.scene, this.camReflejo);
+      this.renderer.clippingPlanes = [];
+      this.agua.visible = true;
+      if (this.esfera360 && this.esfera360.visible) this.esfera360.position.copy(this.camera.position);
+    }
+
+    // 2. Pase principal + Post-Procesado de Trazado de Rayos Artificial (God-Rays + SSAO + Bloom + ACES)
+    if (this.usarPostProceso && this.rtEscena) {
+      // Proyectar posición del sol en pantalla para los rayos volumétricos crepusculares
+      const dirSol = this.sol.position.clone().sub(this.sol.target.position).normalize();
+      const posSolMundo = this.camera.position.clone().add(dirSol.clone().multiplyScalar(180));
+      const proy = posSolMundo.project(this.camera);
+      const lookDir = new THREE.Vector3();
+      this.camera.getWorldDirection(lookDir);
+      const alineacion = Math.max(0, lookDir.dot(dirSol));
+      const enExterior = this.grupoParque && this.grupoParque.visible ? 1.0 : 0.0;
+
+      this.postUniforms.uSunScreen.value.set(proy.x * 0.5 + 0.5, proy.y * 0.5 + 0.5);
+      this.postUniforms.uSunVis.value = enExterior * Math.pow(alineacion, 1.35);
+
+      this.renderer.setRenderTarget(this.rtEscena);
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.postScene, this.postCam);
+    } else {
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   _mover(dt, t) {
