@@ -676,7 +676,7 @@ class Juego {
     this.texturaHabitacion.magFilter = THREE.LinearFilter;
     this.texturaHabitacion.anisotropy = Math.min(16, maxAniso);
 
-    this.texturaParque = texLoader.load("assets/parque_360.jpg", (tex) => {
+    this.texturaParque = texLoader.load("assets/parque_360.jpg?v=5", (tex) => {
       try {
         const envRT = pmrem.fromEquirectangular(tex);
         this.scene.environment = envRT.texture;
@@ -784,20 +784,96 @@ class Juego {
       })
     };
 
-    // 1. Esfera 360° 4K del parque (parque_360.jpg 4096x2048)
-    const geo360 = new THREE.SphereGeometry(210, 56, 40);
-    this.mat360 = new THREE.MeshBasicMaterial({
-      map: this.texturaParque,
+    // 1. Cúpula de cielo matinal con nubes suaves en GLSL (resolución infinita, cero pixelación)
+    const geoCielo = new THREE.SphereGeometry(215, 48, 32);
+    const matCielo = new THREE.ShaderMaterial({
       side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uSunDir: { value: new THREE.Vector3(28, 36, -6).normalize() }
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        precision highp float;
+        uniform vec3 uSunDir;
+        varying vec3 vDir;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float a = hash21(i);
+          float b = hash21(i + vec2(1.0, 0.0));
+          float c = hash21(i + vec2(0.0, 1.0));
+          float d = hash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+        }
+
+        void main() {
+          vec3 d = normalize(vDir);
+          float h = clamp(d.y, -0.15, 1.0);
+          vec3 colHorizonte = vec3(0.86, 0.90, 0.86);
+          vec3 colMedio     = vec3(0.74, 0.84, 0.91);
+          vec3 colCenit     = vec3(0.45, 0.66, 0.83);
+          vec3 sky = mix(colHorizonte, colMedio, smoothstep(0.0, 0.28, h));
+          sky = mix(sky, colCenit, smoothstep(0.24, 0.88, h));
+
+          // Nubes tenues matinales de resolución infinita
+          if (d.y > 0.04) {
+            vec2 cuv = d.xz / (d.y + 0.24) * 1.45;
+            float n = vnoise(cuv) * 0.6 + vnoise(cuv * 2.3 + 4.1) * 0.28 + vnoise(cuv * 4.8 - 2.7) * 0.12;
+            float cloud = smoothstep(0.56, 0.84, n) * smoothstep(0.04, 0.22, d.y) * 0.52;
+            sky = mix(sky, vec3(0.99, 0.97, 0.92), cloud);
+          }
+
+          float sunDot = max(dot(d, uSunDir), 0.0);
+          sky += vec3(1.0, 0.92, 0.72) * pow(sunDot, 10.0) * 0.45;
+          sky += vec3(1.0, 0.97, 0.88) * pow(sunDot, 160.0) * 1.15;
+          gl_FragColor = vec4(sky, 1.0);
+        }
+      `
+    });
+    this.cieloDomo = new THREE.Mesh(geoCielo, matCielo);
+    this.cieloDomo.renderOrder = -3;
+    this.scene.add(this.cieloDomo);
+
+    // 2. Banda panorámica ultra-nítida 8K efectivos (solo en la franja del horizonte, nunca bajo el mapa)
+    this.texPanoramaHD = texLoader.load("assets/parque_panorama_hd.png?v=6");
+    this.texPanoramaHD.encoding = THREE.sRGBEncoding;
+    this.texPanoramaHD.wrapS = THREE.RepeatWrapping;
+    this.texPanoramaHD.wrapT = THREE.ClampToEdgeWrapping;
+    this.texPanoramaHD.repeat.set(2, 1); // 4096 x 2 = 8,192 píxeles efectivos alrededor de 360°!
+    this.texPanoramaHD.generateMipmaps = true;
+    this.texPanoramaHD.minFilter = THREE.LinearMipmapLinearFilter;
+    this.texPanoramaHD.magFilter = THREE.LinearFilter;
+    this.texPanoramaHD.anisotropy = Math.min(16, maxAniso);
+
+    const geoHorizonte = new THREE.CylinderGeometry(124, 124, 42, 96, 1, true);
+    const matHorizonte = new THREE.MeshBasicMaterial({
+      map: this.texPanoramaHD,
+      side: THREE.BackSide,
+      transparent: true,
       depthWrite: false,
       fog: false
     });
-    this.esfera360 = new THREE.Mesh(geo360, this.mat360);
-    this.esfera360.renderOrder = -2;
-    this.esfera360.rotation.y = Math.PI * 0.5;
-    this.scene.add(this.esfera360);
+    this.horizonteParque = new THREE.Mesh(geoHorizonte, matHorizonte);
+    this.horizonteParque.renderOrder = -2;
+    this.horizonteParque.position.set(0, 19.5, 0); // Empieza justo en el suelo (-1.5m) y sube hasta las copas (+40.5m)
+    this.scene.add(this.horizonteParque);
 
-    // 2. Fondo fotográfico nativo HD para el Cuarto 2050 (Acto I, pantalla completa sin franjas ni recortes)
+    // 3. Fondo fotográfico nativo HD para el Cuarto 2050 (Acto I, pantalla completa sin franjas ni recortes)
     this.texHabitacionHD = texLoader.load("assets/habitacion_hd.jpg");
     this.texHabitacionHD.encoding = THREE.sRGBEncoding;
     this.texHabitacionHD.wrapS = THREE.RepeatWrapping;
@@ -1162,7 +1238,8 @@ class Juego {
     if (this.grupoUmbral) this.grupoUmbral.visible = !enHabitacion;
     if (this.grupoParque) this.grupoParque.visible = !enHabitacion;
     if (this.fondoHabitacion) this.fondoHabitacion.visible = enHabitacion;
-    if (this.esfera360) this.esfera360.visible = !enHabitacion;
+    if (this.horizonteParque) this.horizonteParque.visible = !enHabitacion;
+    if (this.cieloDomo) this.cieloDomo.visible = !enHabitacion;
     this.orbes.forEach((o) => { o.grupo.visible = !enHabitacion; });
     this.scene.fog = enHabitacion ? null : this.nieblaParque;
     this.scene.background = enHabitacion ? new THREE.Color(0x0b1118) : null;
@@ -3327,8 +3404,12 @@ class Juego {
       this.lumen.userData.halo.scale.set(sc, sc, 1);
     }
 
-    // Esfera 360° 4K del parque sigue a la cámara
-    if (this.esfera360 && this.esfera360.visible) this.esfera360.position.copy(this.camera.position);
+    // Cielo infinito y banda panorámica 8K siguen horizontalmente a la cámara (siempre a la altura del horizonte)
+    if (this.cieloDomo && this.cieloDomo.visible) this.cieloDomo.position.copy(this.camera.position);
+    if (this.horizonteParque && this.horizonteParque.visible) {
+      this.horizonteParque.position.x = this.camera.position.x;
+      this.horizonteParque.position.z = this.camera.position.z;
+    }
 
     // Partículas solares y auras integradas en los objetos del parque (bancos, cartas, farol, barquito)
     if (this.particulas) this.particulas.rotation.y = t * 0.012;
@@ -3420,14 +3501,22 @@ class Juego {
       } else {
         this.camReflejo.rotation.set(-this.pitch, this.yaw, 0, "YXZ");
       }
-      if (this.esfera360 && this.esfera360.visible) this.esfera360.position.copy(this.camReflejo.position);
+      if (this.cieloDomo && this.cieloDomo.visible) this.cieloDomo.position.copy(this.camReflejo.position);
+      if (this.horizonteParque && this.horizonteParque.visible) {
+        this.horizonteParque.position.x = this.camReflejo.position.x;
+        this.horizonteParque.position.z = this.camReflejo.position.z;
+      }
       this.agua.visible = false;
       this.renderer.clippingPlanes = [this.planoCorteAgua];
       this.renderer.setRenderTarget(this.rtReflejo);
       this.renderer.render(this.scene, this.camReflejo);
       this.renderer.clippingPlanes = [];
       this.agua.visible = true;
-      if (this.esfera360 && this.esfera360.visible) this.esfera360.position.copy(this.camera.position);
+      if (this.cieloDomo && this.cieloDomo.visible) this.cieloDomo.position.copy(this.camera.position);
+      if (this.horizonteParque && this.horizonteParque.visible) {
+        this.horizonteParque.position.x = this.camera.position.x;
+        this.horizonteParque.position.z = this.camera.position.z;
+      }
     }
 
     // 2. Pase principal + Post-Procesado de Trazado de Rayos Artificial (God-Rays + SSAO + Bloom + ACES)

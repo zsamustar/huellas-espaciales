@@ -276,7 +276,15 @@ const Almacen = {
 
   async obtenerHuellas() {
     const propias = this._leer(CONFIG.claves.huellas, []);
-    return [...CONFIG.huellasIniciales, ...propias];
+    const limpias = propias.filter((h) => {
+      const t = (h.titulo || "").trim().toLowerCase();
+      const tx = (h.texto || "").trim().toLowerCase();
+      return t !== "asd" && tx !== "asd";
+    });
+    if (limpias.length !== propias.length) {
+      this._escribir(CONFIG.claves.huellas, limpias);
+    }
+    return [...CONFIG.huellasIniciales, ...limpias];
   },
   async guardarHuella(huella) {
     const propias = this._leer(CONFIG.claves.huellas, []);
